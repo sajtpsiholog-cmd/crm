@@ -143,7 +143,7 @@ const COLORS=['#b8480f','#2f6f6a','#7a4fa0','#3b6aa8','#a8326b','#6b7f2a','#c28a
 const SUB='Суборенда кабінету';
 const DEF={services:[{n:'Індивідуальна консультація',p:800,d:50},{n:SUB,p:200,d:60},{n:'Діти та підлітки',p:700,d:50},{n:'Пара / сімейна терапія',p:1600,d:80},{n:'Терапевтична група',p:500,d:90}],rooms:['Кабінет 309','Кабінет 308'],sources:['Соцмережі','Сайт','Рекомендації','Google / ChatGPT','Благодійний фонд','Інше'],reasons:['Хвороба','Особисті обставини','Робочі обставини','Ініціатива психолога','Без пояснення','Інше'],dayStart:9,dayEnd:19,pct:50,packs:false,ownerName:'Олена Воскобойник',tpl:"Добрий день, {ім'я}! Нагадуємо про вашу консультацію {дата} о {час} ({формат}). Будь ласка, підтвердіть запис у відповідь. Центр клінічної психології"};
 
-const S={staff:[],clients:[],appts:[],notes:[],tasks:[],packs:[],pay:{},rates:{},settings:null};
+const S={bookings:[],staff:[],clients:[],appts:[],notes:[],tasks:[],packs:[],pay:{},rates:{},settings:null};
 let db=null,user=null,admin=false,owner=false,me=null,ready=false,stale=false,booted=false;
 let view=location.hash.slice(1);
 let calMode=matchMedia('(max-width:700px)').matches?'day':'week',calDay=today(),week=wkStart(new Date()),month=today().slice(0,7),calPsy='all',showCx=false,cabPsy='';
@@ -199,7 +199,7 @@ const staffOpts=sel=>opt(S.staff.filter(s=>s.active!==false||s.id===sel).map(s=>
 const ferr=t=>{let e=$('mbody').querySelector('.err');if(!e){e=document.createElement('div');e.className='err';$('mbody').append(e)}e.textContent=t};
 
 /* ---------- nav ---------- */
-function tabs(){return admin?[['panel','Панель керівника'],['calendar','Календар'],['clients','Клієнти'],['finance','Фінанси'],['fund','Фонд'],['cabinet','Кабінети психологів'],['team','Команда'],['config','Налаштування']]:[['cabinet','Мій кабінет'],['calendar','Мій графік'],['clients','Мої клієнти']]}
+function tabs(){return admin?[['panel','Панель керівника'],['calendar','Календар'],['clients','Клієнти'],['finance','Фінанси'],['fund','Фонд'],['cabinet','Кабінети психологів'],['rooms','Графік кабінетів'],['team','Команда'],['config','Налаштування']]:[['cabinet','Мій кабінет'],['calendar','Мій графік'],['rooms','Кабінети'],['clients','Мої клієнти']]}
 function renderNav(){$('who').innerHTML=!booted?'Підключення…':!session?'':(owner?'<b>'+esc(cfg().ownerName)+'</b> · власниця, повний доступ':admin?'<b>Адміністратор</b> · повний доступ':mine()?'<b>'+esc(mine().name)+'</b> · психолог':esc(profile?.username||''))+' · <a href="#" data-act="logout" style="color:var(--acc)">Вийти</a>';if(!session){$('nav').innerHTML='';return}const t=tabs();if(!t.some(x=>x[0]===view))view=t[0][0];$('nav').innerHTML=t.map(([k,l])=>'<a href="#'+k+'" class="'+(k===view?'on':'')+'">'+esc(l)+'</a>').join('')}
 addEventListener('hashchange',()=>{view=location.hash.slice(1);render()});
 
@@ -214,7 +214,7 @@ function render(){
   if(!session){m.innerHTML=vLogin();return}
   if(!ready){m.innerHTML='<div class="empty">'+(stale?'Дані поки не вдається отримати. Перевірте з’єднання — сторінка оновиться сама.':'Завантаження даних…')+'</div>';return}
   if(!admin&&!mine()){m.innerHTML='<div class="box empty"><h3>Обліковий запис ще не прив’язано</h3><p>Попросіть керівника центру прив’язати ваш обліковий запис до картки психолога в розділі «Команда». Після цього тут з’явиться ваш графік і клієнти.</p></div>';return}
-  const V={panel:vPanel,calendar:vCal,clients:vClients,finance:vFin,fund:vFund,cabinet:vCab,team:vTeam,config:vCfg}[view]||vCab;
+  const V={panel:vPanel,calendar:vCal,clients:vClients,finance:vFin,fund:vFund,cabinet:vCab,rooms:vRooms,team:vTeam,config:vCfg}[view]||vCab;
   m.innerHTML=(stale?'<div class="warn">Немає зв’язку зі сховищем — дані можуть бути неактуальні.</div>':'')+V();
   if(aid&&$(aid)){$(aid).focus();if(sel)try{$(aid).setSelectionRange(sel[0],sel[1])}catch(e){}}
 }
@@ -490,6 +490,60 @@ async function impRun(){
   catch(e){out.innerHTML='<p class="err">Помилка імпорту: '+esc(e.message||e)+'. Частину даних могло бути записано; повторний імпорт безпечний.</p>'}
 }
 
+/* ---------- room bookings ---------- */
+let roomSel='',bkWeek=wkStart(new Date()),bkErr=false;
+const BK={fixed:'Фіксовані години',temp:'Тимчасово',sub:'Суборенда (власні клієнти)'};
+const bkOcc=(b,d)=>b.weekly?(d>=b.date&&(!b.until||d<=b.until)&&pd(d).getDay()===pd(b.date).getDay()&&!(b.skip||[]).includes(d)):d===b.date;
+const bkHours=b=>Math.max(0,(mins(b.to)-mins(b.from))/60);
+const realRooms=()=>cfg().rooms.filter(r=>r!=='Офіс'&&r!=='Онлайн');
+function bkSubHours(psyId,m){const [y,mo]=m.split('-').map(Number),n=new Date(y,mo,0).getDate(),t=today();let h=0;S.bookings.filter(b=>b.kind==='sub'&&b.psyId===psyId).forEach(b=>{for(let d=1;d<=n;d++){const ds=m+'-'+pad(d);if(ds<=t&&bkOcc(b,ds))h+=bkHours(b)}});return h}
+function vRooms(){
+  const rooms=realRooms();if(!rooms.includes(roomSel))roomSel=rooms[0]||'';
+  if(bkErr)return '<div class="bar"><h2>Кабінети</h2></div><div class="box empty"><h3>Графік кабінетів ще не увімкнено</h3><p>Власниці треба один раз запустити файл <b>оновлення-кабінети.sql</b> у Supabase (SQL Editor → вставити → Run).</p></div>';
+  if(!rooms.length)return '<div class="bar"><h2>Кабінети</h2></div><div class="box empty">Додайте кабінети в «Налаштуваннях → Місця прийому».</div>';
+  const c=cfg(),H0=Math.min(8,+c.dayStart||8),H1=Math.max(21,+c.dayEnd||21),RH=44,t=today(),days=[...Array(7)].map((_,i)=>addD(bkWeek,i));
+  const head='<div class="ch"></div>'+days.map((d,i)=>'<div class="ch'+(d===t?' td':'')+'">'+DOW[i]+'<b>'+d.slice(8)+'</b></div>').join('');
+  const tc='<div class="tcol" style="height:'+(H1-H0)*RH+'px">'+[...Array(H1-H0)].map((_,i)=>i?'<span style="top:'+i*RH+'px">'+pad(H0+i)+':00</span>':'').join('')+'</div>';
+  const myId=mine()?.id;
+  const body=days.map(d=>{
+    const occ=S.bookings.filter(b=>b.room===roomSel&&bkOcc(b,d)).map(b=>({b,time:b.from,dur:mins(b.to)-mins(b.from)}));
+    const ap=visA().filter(a=>a.date===d&&a.room===roomSel&&LIVE.includes(a.status)&&!S.bookings.some(b=>b.room===roomSel&&b.psyId===a.psyId&&bkOcc(b,d)&&mins(b.from)<=mins(a.time)&&mins(b.to)>=mins(a.time)+(+a.dur||50))).map(a=>({a,time:a.time,dur:+a.dur||50}));
+    return '<div class="dcol bcol'+(d===t?' td':'')+'" data-day="'+d+'" style="height:'+(H1-H0)*RH+'px">'+lanes([...occ,...ap]).map(({a:o,l,n})=>{const top=(mins(o.time)-H0*60)/60*RH,h=Math.max(20,o.dur/60*RH-2),pos='top:'+top+'px;height:'+h+'px;left:calc('+(l/n*100)+'% + 2px);width:calc('+(100/n)+'% - 4px)';
+      if(o.b){const b=o.b,col=psyColor(b.psyId);return '<div class="ap bk k-'+esc(b.kind)+(b.psyId===myId?' mine':'')+'" data-act="booking" data-id="'+esc(b.id)+'" data-day="'+d+'" style="--c:'+esc(col)+';'+pos+'"><b>'+esc(psyName(b.psyId).split(' ')[0])+'</b> '+esc(b.from)+'–'+esc(b.to)+'<span>'+esc(b.kind==='sub'?'суборенда':b.kind==='temp'?'тимчасово':'')+(b.note?' · '+esc(b.note):'')+'</span></div>'}
+      const a=o.a;return '<div class="ap s-planned" data-act="appt" data-id="'+esc(a.id)+'" style="--c:'+esc(psyColor(a.psyId))+';'+pos+';border-left-style:dotted"><b>'+esc(a.time)+'</b> запис без бронювання<span>'+esc(psyName(a.psyId).split(' ')[0])+'</span></div>'}).join('')+'</div>'}).join('');
+  const wkHours={};days.forEach(d=>S.bookings.filter(b=>b.room===roomSel&&bkOcc(b,d)).forEach(b=>{wkHours[b.psyId]=(wkHours[b.psyId]||0)+bkHours(b)}));
+  const free=days.map(d=>{const busy=S.bookings.filter(b=>b.room===roomSel&&bkOcc(b,d)).reduce((x,b)=>x+bkHours(b),0);return Math.max(0,(+c.dayEnd||19)-(+c.dayStart||9)-busy)}).reduce((a,b)=>a+b,0);
+  return '<style>.bk.k-temp{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--c) 14%,var(--card)) 0 8px,var(--card) 8px 14px)}.bk.k-sub{border-left-width:8px}.bk.mine{box-shadow:inset 0 0 0 2px var(--c)}</style>'+
+  '<div class="bar"><h2>Графік кабінетів</h2><span class="seg">'+rooms.map(r=>'<button data-act="roomSel" data-r="'+esc(r)+'" class="'+(r===roomSel?'on':'')+'">'+esc(r)+'</button>').join('')+'</span><button class="g s" data-act="bkwk" data-n="-7" aria-label="Попередній тиждень">‹</button><button class="g s" data-act="bkwk" data-n="0">Цей тиждень</button><button class="g s" data-act="bkwk" data-n="7" aria-label="Наступний тиждень">›</button><b>'+fds(days[0])+' – '+fd(days[6])+'</b><button class="p s" data-act="newBooking">+ Забронювати</button></div>'+
+  '<div class="legend">'+S.staff.filter(s=>s.active!==false).map(s=>'<span><span class="dot" style="background:'+esc(s.color)+'"></span>'+esc(s.name)+(wkHours[s.id]?' — '+wkHours[s.id].toFixed(1).replace('.0','')+' год':'')+'</span>').join('')+'<span class="muted">суцільне — фіксовані години · смугасте — тимчасово · широка смуга — суборенда · вільно цього тижня ≈ '+Math.round(free)+' год</span></div>'+
+  '<div class="scroll calwrap"><div class="cal" style="--h:'+RH+'px;grid-template-columns:54px repeat(7,minmax(0,1fr));min-width:820px">'+head+tc+body+'</div></div>'+
+  '<p class="muted">Торкніться вільного місця, щоб забронювати кабінет. Бронювання бачать усі психологи (без імен клієнтів); змінювати можна лише свої. Суборенда рахується у «Фінансах» за '+money(svc(SUB)?.p||200)+'/год.</p>';
+}
+function bookingModal(b,preset,day){
+  const isNew=!b,myId=mine()?.id;
+  b=b||Object.assign({id:newId('bookings'),room:roomSel,psyId:admin?(myId||''):myId,date:today(),from:'10:00',to:'12:00',kind:'fixed',weekly:true,until:'',skip:[],note:''},preset||{});
+  const own=admin||b.psyId===myId,dis=own?'':' disabled';
+  const body='<div class="fg"><label>Кабінет<select name="room"'+dis+'>'+opt(realRooms(),b.room)+'</select></label>'+(admin?'<label>Психолог<select name="psyId">'+staffOpts(b.psyId)+'</select></label>':'<label>Психолог<input value="'+esc(psyName(b.psyId))+'" disabled></label>')+
+  '<label>Дата'+(b.weekly?' (з якої діє)':'')+'<input type="date" name="date" value="'+esc(b.date)+'"'+dis+'></label><label>З<input type="time" name="from" step="900" value="'+esc(b.from)+'"'+dis+'></label><label>До<input type="time" name="to" step="900" value="'+esc(b.to)+'"'+dis+'></label>'+
+  '<label>Тип<select name="kind"'+dis+'>'+opt(Object.entries(BK),b.kind)+'</select></label><label class="ck"><input type="checkbox" name="weekly" '+(b.weekly?'checked':'')+dis+'> Щотижня в цей день</label><label>Діє до (необов’язково)<input type="date" name="until" value="'+esc(b.until||'')+'"'+dis+'></label>'+
+  '<label class="w">Примітка<input name="note" value="'+esc(b.note||'')+'" placeholder="напр. «до 13:15» або «уточнюється»"'+dis+'></label></div>'+
+  ((b.skip||[]).length?'<p class="muted">Звільнені дні: '+b.skip.map(fd).join(', ')+'</p>':'')+(own?'':'<p class="muted">Це бронювання іншого психолога — змінити його можуть лише він/вона або власниця.</p>');
+  const foot=(own&&!isNew?'<button class="x" data-act="delBooking" data-id="'+esc(b.id)+'">Видалити</button>'+(b.weekly&&day?'<button class="g" data-act="skipBooking" data-id="'+esc(b.id)+'" data-day="'+esc(day)+'">Звільнити лише '+fds(day)+'</button>':''):'')+'<button class="g" data-act="close">'+(own?'Скасувати':'Закрити')+'</button>'+(own?'<button class="p" data-act="save">Зберегти</button>':'');
+  modal(isNew?'Бронювання кабінету':BK[b.kind]+' · '+psyName(b.psyId),body,foot,own?async()=>{
+    const v=fv(),psyId=admin?v.psyId:myId;
+    if(!psyId)return ferr('Оберіть психолога.');if(!v.date||!v.from||!v.to)return ferr('Вкажіть дату й час.');if(mins(v.to)<=mins(v.from))return ferr('Час «до» має бути пізніше за «з».');
+    const nb={room:v.room,psyId,date:v.date,from:v.from,to:v.to,kind:v.kind,weekly:!!v.weekly,until:v.weekly?v.until:'',skip:b.skip||[],note:v.note};
+    for(let i=0;i<(nb.weekly?84:1);i++){const d=addD(nb.date,i);if(!bkOcc(nb,d))continue;const x=S.bookings.find(o=>o.id!==b.id&&o.room===nb.room&&bkOcc(o,d)&&mins(o.from)<mins(nb.to)&&mins(o.to)>mins(nb.from));
+      if(x)return ferr(nb.room+' зайнятий '+fd(d)+' з '+x.from+' до '+x.to+' ('+psyName(x.psyId)+'). Змініть час або звільніть той день.')}
+    if(await put('bookings/'+b.id,nb)){close();toast('Кабінет заброньовано')}
+  }:null);
+}
+function rentPayModal(psyId,m,due){
+  const id='rent-'+psyId+'-'+m,p=S.pay[id]||{};
+  modal('Оплата суборенди · '+psyName(psyId),'<p class="muted">'+MON[+m.slice(5)-1]+' '+m.slice(0,4)+'. Нараховано за графіком і записами: '+money(due+(+p.paid||0))+'.</p><div class="fg"><label>Сплачено, ₴<input type="number" min="0" name="paid" value="'+esc(p.paid||'')+'"></label><label>Дата<input type="date" name="payDate" value="'+esc(p.payDate||today())+'"></label><label>Спосіб<select name="method">'+opt(METHODS.slice(0,3),p.method||'Готівка')+'</select></label></div>',
+  '<button class="g" data-act="close">Скасувати</button><button class="p" data-act="save">Зберегти</button>',async()=>{const v=fv();if(await put('pay/'+id,{rent:true,psyId,month:m,price:0,paid:+v.paid||0,payDate:v.payDate,method:v.method,holder:'center'})){close();toast('Збережено')}});
+}
+
 /* ---------- fund ---------- */
 const FUNDDEF={name:'Благодійний фонд',fullName:'',contractNo:'',contractDate:'',limit:50,rate:0,months:[10,11,12,1,2,3,4,5,6,7]};
 const fundCfg=()=>Object.assign({},FUNDDEF,cfg().fund||{});
@@ -600,15 +654,15 @@ function vFin(){
   const debtAll=S.appts.reduce((s,a)=>s+debtOf(a),0);
   const debtors=S.clients.map(c=>({c,d:S.appts.filter(a=>a.clientId===c.id).reduce((s,a)=>s+debtOf(a),0)})).filter(x=>x.d>0).sort((a,b)=>b.d-a.d);
   const sumP=l=>l.reduce((x,a)=>x+priceOf(a),0),cons=am.filter(a=>!isSub(a)),subs=am.filter(isSub);
-  const roll=S.staff.map(s=>{const d=cons.filter(a=>a.psyId===s.id),sb=subs.filter(a=>a.psyId===s.id),r=sumP(d),rw=d.reduce((x,a)=>x+rewardOf(a),0),held=d.filter(a=>S.pay[a.id]?.holder==='psy').reduce((x,a)=>x+paidOf(a),0),rent=sumP(sb),rentDue=Math.max(0,rent-sb.reduce((x,a)=>x+paidOf(a),0));return{s,n:d.length,r,p:rateLabel(s.id),rw,held,rent,rentDue,settle:rw-held-rentDue}}).filter(x=>x.n||x.rent);
+  const roll=S.staff.map(s=>{const d=cons.filter(a=>a.psyId===s.id),sb=subs.filter(a=>a.psyId===s.id),r=sumP(d),rw=d.reduce((x,a)=>x+rewardOf(a),0),held=d.filter(a=>S.pay[a.id]?.holder==='psy').reduce((x,a)=>x+paidOf(a),0),rent=sumP(sb),bh=bkSubHours(s.id,m),rp=+(S.pay['rent-'+s.id+'-'+m]?.paid||0),rentAll=rent+bh*(svc(SUB)?.p||200),rentDue=Math.max(0,rentAll-sb.reduce((x,a)=>x+paidOf(a),0)-rp);return{s,n:d.length,r,p:rateLabel(s.id),rw,held,rent:rentAll,bh,rentDue,settle:rw-held-rentDue}}).filter(x=>x.n||x.rent);
   const stl=v=>v>0?'<span style="color:var(--ok)">центр → '+money(v)+'</span>':v<0?'<span style="color:var(--bad)">психолог → центру '+money(-v)+'</span>':'—';
   const k=(l,v,i,hi)=>'<div class="kpi'+(hi?' hi':'')+'"><span>'+l+'</span><b>'+v+'</b>'+(i?'<i>'+i+'</i>':'')+'</div>';
   return monthBar('Фінанси · '+MON[mm-1]+' '+yy)+
   '<div class="kpis">'+k('Отримано коштів',money(cash-ref),'оплати + абонементи − повернення',1)+k('Нараховано всього',money(acc),am.length+' записів')+k('Повернення',money(ref),'')+k('Заборгованість',money(debtAll),debtors.length+' клієнтів')+(cfg().packs?k('Продано абонементів',S.packs.filter(x=>inMonth(x.date,m)).length,''):'')+'</div>'+
-  '<div class="kpis">'+k('Консультації клієнтів',money(sumP(cons.filter(a=>!isFund(a)))),cons.filter(a=>!isFund(a)).length+' сеансів')+k('Суборенда',money(sumP(subs)),subs.length+' бронювань')+k('Фонд',money(sumP(cons.filter(isFund))),cons.filter(isFund).length+' консультацій')+'</div>'+
+  '<div class="kpis">'+k('Консультації клієнтів',money(sumP(cons.filter(a=>!isFund(a)))),cons.filter(a=>!isFund(a)).length+' сеансів')+k('Суборенда',money(sumP(subs)+S.staff.reduce((x,st)=>x+bkSubHours(st.id,m),0)*(svc(SUB)?.p||200)),subs.length+' записів + '+S.staff.reduce((x,st)=>x+bkSubHours(st.id,m),0)+' год за графіком')+k('Фонд',money(sumP(cons.filter(isFund))),cons.filter(isFund).length+' консультацій')+'</div>'+
   '<div class="box"><h3>Розрахунок з психологами</h3><div class="scroll"><table class="stack"><thead><tr><th>Психолог</th><th class="num">Сеансів</th><th class="num">Нараховано</th><th class="num">Ставка</th><th class="num">Винагорода</th><th class="num">Отримав(ла) сам(а)</th><th class="num">Суборенда до сплати</th><th class="num">Розрахунок</th></tr></thead><tbody>'+
-  (roll.length?roll.map(x=>'<tr><td><span class="dot" style="background:'+esc(x.s.color)+'"></span>'+esc(x.s.name)+'</td><td class="num">'+x.n+'</td><td class="num">'+money(x.r)+'</td><td class="num">'+x.p+'</td><td class="num">'+money(x.rw)+'</td><td class="num">'+money(x.held)+'</td><td class="num">'+money(x.rentDue)+(x.rent>x.rentDue?' <span class="muted">(з '+money(x.rent)+')</span>':'')+'</td><td class="num"><b>'+stl(x.settle)+'</b></td></tr>').join(''):'<tr><td colspan="8" class="empty">Немає даних за місяць.</td></tr>')+'</tbody></table></div>'+
-  '<p class="muted"><b>Розрахунок</b> = винагорода − гроші клієнтів, які психолог отримав сам(а) (у записі «Гроші отримав: психолог») − неоплачена суборенда. Зелене — центр доплачує психологу, червоне — психолог передає центру. Частка центру за місяць: <b>'+money(sumP(cons)-roll.reduce((x,r)=>x+r.rw,0)+sumP(subs))+'</b> (консультації мінус винагороди, плюс суборенда).</p></div>'+
+  (roll.length?roll.map(x=>'<tr><td><span class="dot" style="background:'+esc(x.s.color)+'"></span>'+esc(x.s.name)+'</td><td class="num">'+x.n+'</td><td class="num">'+money(x.r)+'</td><td class="num">'+x.p+'</td><td class="num">'+money(x.rw)+'</td><td class="num">'+money(x.held)+'</td><td class="num">'+money(x.rentDue)+(x.rent>x.rentDue?' <span class="muted">(з '+money(x.rent)+')</span>':'')+(x.bh?'<br><span class="muted">графік: '+x.bh+' год</span>':'')+(x.rent?' <button class="g s" data-act="rentPay" data-psy="'+esc(x.s.id)+'" data-due="'+x.rentDue+'">Оплата</button>':'')+'</td><td class="num"><b>'+stl(x.settle)+'</b></td></tr>').join(''):'<tr><td colspan="8" class="empty">Немає даних за місяць.</td></tr>')+'</tbody></table></div>'+
+  '<p class="muted"><b>Розрахунок</b> = винагорода − гроші клієнтів, які психолог отримав сам(а) (у записі «Гроші отримав: психолог») − неоплачена суборенда. Зелене — центр доплачує психологу, червоне — психолог передає центру. Частка центру за місяць: <b>'+money(sumP(cons)-roll.reduce((x,r)=>x+r.rw,0)+roll.reduce((x,r)=>x+r.rent,0))+'</b> (консультації мінус винагороди, плюс суборенда).</p></div>'+
   '<div class="box"><h3>Проведені консультації та оплати</h3><div class="scroll"><table class="stack"><thead><tr><th>Дата</th><th>Клієнт</th><th>Психолог</th><th>Послуга</th><th class="num">Вартість</th><th class="num">Оплачено</th><th>Спосіб</th><th>Стан</th></tr></thead><tbody>'+
   (am.length?am.map(a=>{const d=debtOf(a),p=S.pay[a.id]||{};return '<tr data-act="appt" data-id="'+esc(a.id)+'"><td>'+fds(a.date)+' '+esc(a.time)+'</td><td>'+esc(apName(a))+'</td><td>'+esc(psyName(a.psyId))+'</td><td>'+esc(a.service)+(a.status==='noshow'?' · <b>неявка</b>':'')+'</td><td class="num">'+money(priceOf(a))+'</td><td class="num">'+money(paidOf(a))+'</td><td>'+esc(p.method||'—')+'</td><td>'+(isSub(a)?(paidOf(a)<priceOf(a)?'<span class="chip a-confirmed">Психолог винен '+money(priceOf(a)-paidOf(a))+'</span>':'<span class="chip a-done">Оплачено</span>'):isFund(a)?'<span class="chip c-done">Фонд</span>':isPack(a)?'<span class="chip">Абонемент</span>':d?'<span class="chip a-cancelled">Борг '+money(d)+'</span>':'<span class="chip a-done">Оплачено</span>')+'</td></tr>'}).join(''):'<tr><td colspan="8" class="empty">Немає даних.</td></tr>')+'</tbody></table></div><p class="muted">Клацніть рядок, щоб внести оплату.</p></div>'+
   '<div class="grid2"><div class="box"><h3>Боржники</h3>'+(debtors.length?'<div class="list">'+debtors.map(x=>'<div><span>'+esc(x.c.name)+' · '+esc(x.c.phone)+'</span><b>'+money(x.d)+'</b></div>').join('')+'</div>':'<p class="muted">Боргів немає.</p>')+'</div>'+
@@ -704,6 +758,7 @@ async function saveCfg(){
 /* ---------- events ---------- */
 async function copy(t){try{await navigator.clipboard.writeText(t);toast('Текст скопійовано')}catch(e){modal('Текст нагадування','<textarea rows="5" readonly>'+esc(t)+'</textarea><p class="muted">Виділіть і скопіюйте текст.</p>','<button class="g" data-act="close">Закрити</button>')}}
 document.addEventListener('click',async e=>{
+  const bc=e.target.closest('.bcol');if(bc&&e.target===bc){const c=cfg(),H0=Math.min(8,+c.dayStart||8),mm=Math.floor((H0*60+e.offsetY/44*60)/30)*30;bookingModal(null,{date:bc.dataset.day,from:hm(mm),to:hm(Math.min(mm+60,23*60)),weekly:false,kind:'temp',room:roomSel});return}
   const d=e.target.closest('.dcol');
   if(d&&e.target===d){const c=cfg(),y=e.offsetY,m=Math.floor(((+c.dayStart||8)*60+y/48*60)/30)*30;apptModal(null,Object.assign({date:d.dataset.day,time:hm(m)},d.dataset.psy?{psyId:d.dataset.psy}:{}));return}
   const th=e.target.closest('[data-th]');if(th){setTheme(th.dataset.th);return}
@@ -729,6 +784,13 @@ document.addEventListener('click',async e=>{
     case 'client':{const c=S.clients.find(x=>x.id===id);c&&clientModal(c);break}
     case 'impCheck':impCheck();break;
     case 'impRun':t.disabled=true;impRun();break;
+    case 'roomSel':roomSel=t.dataset.r;render();break;
+    case 'bkwk':{const n=+t.dataset.n;bkWeek=n?addD(bkWeek,n):wkStart(new Date());render();break}
+    case 'newBooking':bookingModal(null,{room:roomSel});break;
+    case 'booking':{const b=S.bookings.find(x=>x.id===id);b&&bookingModal(b,null,t.dataset.day);break}
+    case 'delBooking':ask('Видалити це бронювання повністю (усі тижні)?',()=>del('bookings/'+id));break;
+    case 'skipBooking':{const b=S.bookings.find(x=>x.id===id);if(b&&await put('bookings/'+id,{...b,skip:[...(b.skip||[]),t.dataset.day]})){close();toast('День звільнено')}break}
+    case 'rentPay':rentPayModal(t.dataset.psy,month,+t.dataset.due);break;
     case 'fundPrint':printHtml(fundReport());break;
     case 'contract':{const c=cliBy(id);c&&printContract(c);break}
     case 'signed':{const c=cliBy(id);if(c&&await put('clients/'+id,{...c,contract:true,contractDate:today()})){toast('Договір позначено підписаним');setTimeout(()=>clientModal(cliBy(id)),300)}break}
@@ -768,7 +830,7 @@ void('claude:export',e=>e.detail.setRows('#ctable',clientRows().map(c=>({'ID':c.
 
 /* ---------- supabase ---------- */
 function mkdb(){
-  const cache={},subs={},timers={},PSY=['clients','appts','notes','tasks'];
+  const cache={},subs={},timers={},PSY=['clients','appts','notes','tasks','bookings'];
   const fire=(t,e)=>(subs[t]||[]).forEach(f=>f(e));
   async function load(t){const {data,error}=await sb.from(t).select('id,data');if(error){fire(t,error);return}cache[t]=data;fire(t)}
   function watch(t){if(subs[t])return;subs[t]=[];sb.channel('rt-'+t).on('postgres_changes',{event:'*',schema:'public',table:t},()=>{clearTimeout(timers[t]);timers[t]=setTimeout(()=>load(t),300)}).subscribe();setInterval(()=>load(t),60000);load(t)}
@@ -823,12 +885,13 @@ let sb=null,session=null,profile=null;S.profiles=[];
   db=mkdb();user=mkuser();
   booted=true;
   const timer=setTimeout(()=>{stale=true;ready=true;render()},10000);
-  const got=new Set(),need=admin?7:5;
+  const got=new Set(),need=admin?8:6;
   const done=()=>{if(got.size>=need){clearTimeout(timer);ready=true;stale=false}};
   const mark=(k,snap)=>{got.add(k);done();schedule()};
   const fail=k=>e=>{got.add(k);done();toast('Помилка завантаження ('+k+'): '+(e.message||e));schedule()};
   const sub=(col,map)=>db.collection(col).onSnapshot(s=>{if(map){const o={};s.docs.forEach(d=>o[d.id]=d.data());S[col]=o}else S[col]=s.docs.map(d=>({...d.data(),id:d.id}));mark(col,s)},fail(col));
   ['staff','clients','appts','notes','tasks'].forEach(c=>sub(c));
+  db.collection('bookings').onSnapshot(s=>{S.bookings=s.docs.map(d=>({...d.data(),id:d.id}));bkErr=false;got.add('bookings');done();schedule()},e=>{bkErr=true;got.add('bookings');done();schedule()});
   let migrated=false;db.doc('settings/main').onSnapshot(s=>{S.settings=s.exists?s.data():null;if(admin&&!migrated&&S.settings){const st=S.settings,nx={...st};let ch=false;if(Array.isArray(st.sources)&&!st.sources.includes('Соцмережі')){nx.sources=['Соцмережі','Сайт','Рекомендації','Google / ChatGPT','Благодійний фонд','Інше'];ch=true}if(Array.isArray(st.services)&&!st.services.some(x=>x.n===SUB)){nx.services=[st.services[0],{n:SUB,p:200,d:60},...st.services.slice(1)];ch=true}if(Array.isArray(st.rooms)&&st.rooms.join()==='Офіс'){nx.rooms=['Кабінет 309','Кабінет 308'];ch=true}if(ch){migrated=true;put('settings/main',nx)}}schedule()},()=>{});
   if(admin){sub('pay',true);sub('rates',true);sub('packs');loadProfiles()}
   render();
